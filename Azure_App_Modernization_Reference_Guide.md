@@ -1,14 +1,10 @@
-# Azure Application Modernization
-## Project reference, rebuild guide and interview revision
+# Modernizing a Python Flask Application on Azure
 
-**Completed:** 16 December 2026 | **Application version:** 1.2.0  
-**Repository:** https://github.com/jaansari/azure-app-modernization  
-**Local project:** `~/azure-projects/app-modernization`  
-**Last verified commit:** `76c93ba` (Key Vault integration)
+## 1. Overview and architecture
 
-## 1. What we accomplished
+This guide describes how to containerize an existing Python Flask application and deploy it to Azure Kubernetes Service (AKS). The implementation uses Docker and Gunicorn, Azure Container Registry (ACR), GitHub Actions for automated delivery, and Microsoft Entra Workload ID for passwordless access to Azure Key Vault.
 
-We re-platformed a small Python Flask application for containers, deployed it to Azure Kubernetes Service (AKS), and automated deployment using GitHub Actions. We then added passwordless access to Azure Key Vault from the application, monitored the workloads, and removed the Azure infrastructure.
+The reference architecture separates application packaging, deployment automation, runtime identity and network access. It provides a repeatable starting point for modernizing a Flask application on Azure.
 
 ```text
 Developer → GitHub → GitHub Actions → ACR → AKS pods
@@ -23,31 +19,33 @@ Developer → GitHub → GitHub Actions → ACR → AKS pods
 Client → Azure Load Balancer → Kubernetes Service → Flask pods
 ```
 
-**Verified results:** Flask v1.0.0 ran locally and on AKS; CI/CD deployed v1.1.0; v1.2.0 retrieved a Key Vault test secret using Workload Identity. Two pods served requests (6/4 distribution in a ten-request test); a deleted pod was replaced; scaling 2 → 4 → 2 succeeded. Logs and CPU/memory metrics were inspected. Both project resource groups were deleted, the GitHub deployment identity removed, temporary PAT revoked, and workflow disabled.
+### Solution capabilities
 
-**Scope:** Hands-on learning project, not production experience. SQL Server / Azure SQL was studied conceptually (5/5 quiz); no database was deployed. Azure Monitor was covered conceptually; native Kubernetes monitoring was tested. Phase 10 interview revision remains.
+- Containerized Flask application with a health endpoint and environment-based configuration.
+- Versioned container images, automated Kubernetes rolling deployments and namespace-scoped CI/CD permissions.
+- Load balancing, replica management, self-healing and workload monitoring.
+- Passwordless retrieval of a sample Key Vault secret without exposing its value.
 
-## 2. Azure services and GCP equivalents
+This reference deployment uses a single AKS worker node and a public HTTP endpoint to keep infrastructure requirements small. It is not a production-ready architecture; production considerations are described in Section 6.
 
-| Azure | Closest GCP equivalent | Purpose in this project |
-|---|---|---|
-| Subscription / Resource Group | Project (approximate) / no direct equivalent | Billing boundary / group resources for lifecycle and cleanup |
-| Azure CLI / resource providers | gcloud / service APIs | Provision and enable cloud services |
-| Azure VM / VM Scale Set | Compute Engine / Managed Instance Group | AKS worker node infrastructure |
-| Virtual Network / NSG | VPC / firewall rules | Network connectivity and filtering; VNet is regional |
-| Azure Load Balancer | Network Load Balancer | External TCP traffic to application |
-| ACR | Artifact Registry | Store tagged container images |
-| AKS | GKE | Managed Kubernetes control plane and worker pools |
-| Entra ID / Azure RBAC | Cloud Identity / Cloud IAM | Authentication / authorization |
-| Service principal / managed identity | Service account (approximate) | Automation / workload identity |
-| OIDC federation | Workload Identity Federation | Short-lived, passwordless authentication |
-| Key Vault | Secret Manager + Cloud KMS | Secrets, keys and certificates |
-| Azure Monitor / Log Analytics | Cloud Monitoring / Cloud Logging | Centralized observability (conceptual) |
-| Azure SQL / Managed Instance | Cloud SQL for SQL Server (approximate) | Managed database (conceptual) |
+## 2. Azure services and design choices
 
-## 3. Repository file review — What, Why, How
+| Service | Role in the architecture |
+|---|---|
+| Resource Group | Organizes resources for lifecycle management and cleanup |
+| Azure Virtual Machine Scale Sets | Provides AKS worker infrastructure |
+| Virtual Network and Network Security Group | Network connectivity and traffic filtering |
+| Azure Load Balancer | Exposes the application through a Kubernetes LoadBalancer service |
+| Azure Container Registry (ACR) | Stores and distributes versioned container images |
+| Azure Kubernetes Service (AKS) | Manages Kubernetes control plane and worker pools |
+| Microsoft Entra ID and Azure RBAC | Authenticates identities and authorizes resource access |
+| Workload Identity Federation and Managed Identity | Enables passwordless access to Azure services |
+| Azure Key Vault | Stores application secrets |
+| Kubernetes Metrics Server | Supplies recent CPU and memory metrics for workload inspection |
 
-Read in this order. The existing GitHub repository contains the implementation; this guide explains its final design rather than duplicating every file.
+## 3. Application and configuration files — What, Why, How
+
+Use the repository files alongside this guide. Each file has a distinct responsibility in the deployment architecture.
 
 | File | What it does | Why implemented this way | How it integrates |
 |---|---|---|---|
@@ -65,17 +63,17 @@ Read in this order. The existing GitHub repository contains the implementation; 
 
 - CPU request 100m, limit 250m; memory request 128Mi, limit 256Mi per pod. Requests drive scheduling; CPU limits may throttle; exceeding memory limit can cause OOMKill.
 - Readiness: /health, initial delay 5s, every 10s. Controls service traffic. Liveness: /health, initial delay 10s, every 15s. Restarts unhealthy container.
-- Pod template label `azure.workload.identity/use: "true"`; `serviceAccountName: sa-app-modernization`. Both required for our identity implementation.
+- Pod template label `azure.workload.identity/use: "true"`; `serviceAccountName: sa-app-modernization`. These settings enable workload identity for the application pods.
 - `WorkloadIdentityCredential()` reads injected client/tenant IDs and projected token; `SecretClient.get_secret("app-config-secret")` reads Key Vault. The public test returns only success status, not value.
-- The manifest's original image tag was 1.0.0. The workflow substitutes the freshly pushed Git SHA using `kubectl set image -f k8s/deployment.yaml ... --local -o yaml | kubectl apply -f -`. This avoids redeploying stale images.
+- The manifest contains an initial image tag. The workflow substitutes the freshly pushed Git SHA using `kubectl set image -f k8s/deployment.yaml ... --local -o yaml | kubectl apply -f -`. This avoids redeploying stale images.
 
-## 4. Rebuild and run — practical runbook
+## 4. Provision and deploy the application
 
-The steps below consolidate the original work into a shorter replay using the final repository. They are based on the successful lab, not a second independently executed deployment. Run from your Mac terminal, checking each stage before proceeding. Azure CLI flags, available SKUs and costs may change.
+Run the following commands in a Bash or Zsh terminal, checking each stage before proceeding. An active Azure subscription, sufficient permissions to create resources and assign roles, and a GitHub repository with write access are required. Azure CLI flags, SKU availability and costs may change. The provisioning sequence consolidates the reference implementation; validate it against the target environment before deployment.
 
 ### 4.1 Prerequisites and local verification
 
-Install only missing tools: Homebrew, Python 3.12, Azure CLI, Docker Desktop, kubectl, kubelogin and optionally GitHub CLI. Start Docker Desktop.
+Install Python 3.12, Azure CLI, Docker, kubectl, kubelogin, Git and optionally GitHub CLI. Start the Docker engine. Fork the repository into a GitHub account with write access, or use an existing authorized copy.
 
 ```bash
 az login
@@ -84,10 +82,11 @@ docker run --rm hello-world
 kubectl version --client
 kubelogin --version
 
-# Reuse existing folder; clone only if it no longer exists.
-cd ~/azure-projects/app-modernization
+# Clone the fork (replace OWNER with your GitHub username/organization).
+git clone https://github.com/OWNER/azure-app-modernization.git
+cd azure-app-modernization
+# If already cloned, use the existing folder and confirm its remote and branch.
 git status
-git pull --ff-only
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -99,18 +98,18 @@ curl http://localhost:8080/health
 docker stop app-modernization
 ```
 
-Expect v1.2.0, environment container, healthy. The Key Vault endpoint requires Azure Workload Identity in AKS, so do not expect it to work locally. For Git HTTPS authentication use `gh auth login` / `gh auth setup-git` or a narrowly scoped, temporary PAT (repository Contents and Workflows write permissions).
+Expect the application version, environment container, and a healthy status. The Key Vault endpoint requires Azure Workload Identity in AKS, so do not expect it to work locally. For Git HTTPS authentication use `gh auth login` / `gh auth setup-git` or a narrowly scoped, temporary PAT (repository Contents and Workflows write permissions).
 
 ### 4.2 Set variables and enable providers
 
-Choose a disposable resource group and unique registry/vault names. The original vault is soft-deleted; use a fresh globally unique name (24 characters maximum), or recover the original and recreate role assignments. Do not purge it just to reuse the name.
+Choose a dedicated resource group and globally unique registry/vault names. If a previously deleted vault is still in the soft-delete retention period, use a fresh name (24 characters maximum), or recover the vault and recreate role assignments. Do not purge a vault merely to reuse its name.
 
 ```bash
 export RESOURCE_GROUP=rg-app-modernization
 export LOCATION=eastus
-export ACR_NAME=acrappmodernizationja
+export ACR_NAME=acrappmodernization12345  # Replace with globally unique name
 export AKS_NAME=aks-app-modernization
-export KEY_VAULT_NAME=kv-app-modern-ja2
+export KEY_VAULT_NAME=kv-app-modern-12345  # Replace with globally unique name
 export IDENTITY_NAME=id-app-modernization
 export SP_NAME=sp-github-app-modernization
 export SUBSCRIPTION_ID=$(az account show --query id -o tsv)
@@ -129,7 +128,7 @@ az vm list-skus --location "$LOCATION" --size Standard_D4as_v4 --resource-type v
 az acr check-name --name "$ACR_NAME" -o table
 ```
 
-Original trial quota was 4 vCPUs. Standard_D4as_v4 (4 vCPU, 16 GiB) was unrestricted and successfully allocated. It consumed the entire regional quota, so adding nodes was not possible. If unavailable now, choose a supported x86-64 system-node SKU within quota.
+The example uses Standard_D4as_v4 (4 vCPUs, 16 GiB) for one system node. Confirm regional quota, SKU availability and current charges before provisioning. Choose a supported x86-64 system node SKU if necessary.
 
 ### 4.3 Create ACR and AKS
 
@@ -162,7 +161,7 @@ kubelogin convert-kubeconfig -l azurecli
 kubectl config current-context
 ```
 
-The original lab enabled Entra/Azure RBAC and workload identity after cluster creation; the consolidated command enables them immediately. ACR uses legacy RBAC mode (AcrPush/AcrPull). AKS's kubelet identity receives image pull rights through attach-acr. The local user Reader is for observation; it does not allow node listing or deployment writes. IAM propagation can take minutes.
+This configuration enables Entra authentication, Azure RBAC and workload identity during cluster creation. ACR uses legacy RBAC mode (AcrPush/AcrPull). AKS's kubelet identity receives image pull rights through attach-acr. The local user Reader is for observation; it does not allow node listing or deployment writes. IAM propagation can take minutes.
 
 ### 4.4 Create Key Vault and runtime identity
 
@@ -190,7 +189,7 @@ az identity federated-credential create -g "$RESOURCE_GROUP" \
   --audiences "api://AzureADTokenExchange"
 ```
 
-Update `k8s/service-account.yaml` (new client ID) and `k8s/deployment.yaml` (new vault name and registry hostname if changed). Never embed secrets. The federated credential must be recreated for the new cluster issuer and new identity.
+Update `k8s/service-account.yaml` with the managed identity client ID and `k8s/deployment.yaml` with the vault name and registry hostname. Never embed secrets. The federated credential must be recreated for the new cluster issuer and new identity.
 
 ```bash
 cat > k8s/service-account.yaml <<YAML
@@ -207,6 +206,8 @@ YAML
 ```
 
 ### 4.5 Create GitHub CI/CD identity and federation
+
+Replace the subject placeholders in the JSON **before** creating the credential. Use the exact OIDC subject for the authorized repository and main branch: repositories using immutable subjects include owner and repository IDs, while older configurations may use `repo:OWNER/REPOSITORY:ref:refs/heads/main`. Consult GitHub's OIDC reference below; a mismatched subject causes authentication failure.
 
 ```bash
 export CLIENT_ID=$(az ad sp create-for-rbac --name "$SP_NAME" \
@@ -226,7 +227,7 @@ cat > /tmp/github-federated-credential.json <<'JSON'
 {
   "name": "github-app-modernization-main",
   "issuer": "https://token.actions.githubusercontent.com",
-  "subject": "repo:jaansari@41095229/azure-app-modernization@1498815236:ref:refs/heads/main",
+  "subject": "repo:OWNER@OWNER_ID/REPOSITORY@REPOSITORY_ID:ref:refs/heads/main",
   "audiences": ["api://AzureADTokenExchange"]
 }
 JSON
@@ -234,8 +235,6 @@ az ad app federated-credential create --id "$CLIENT_ID" \
   --parameters /tmp/github-federated-credential.json
 az ad app federated-credential list --id "$CLIENT_ID" -o table
 ```
-
-The subject above is the actual immutable subject observed during the successful lab. For a different/new repository, verify its actual OIDC subject including owner/repository IDs and branch; do not reuse this one blindly.
 
 In GitHub: repository → Settings → Secrets and variables → Actions → Variables. Replace all seven values with the current environment values:
 
@@ -249,7 +248,7 @@ In GitHub: repository → Settings → Secrets and variables → Actions → Var
 | ACR_LOGIN_SERVER | ACR_LOGIN_SERVER |
 | AKS_NAME | AKS_NAME |
 
-These are identifiers/configuration, not passwords. No Azure client secret is required. Re-enable the disabled **Azure Application CI-CD** workflow in GitHub Actions only after resources, roles, federation and variables are configured.
+These are identifiers/configuration, not passwords. No Azure client secret is required. Enable the **Azure Application CI-CD** workflow in GitHub Actions only after resources, roles, federation and variables are configured.
 
 ### 4.6 Trigger pipeline and verify
 
@@ -257,7 +256,7 @@ After checking the updated manifests:
 ```bash
 git diff
 git add k8s/service-account.yaml k8s/deployment.yaml
-git commit -m "Refresh Azure lab resource configuration"
+git commit -m "Configure Azure deployment resources"
 git push origin main
 ```
 
@@ -277,7 +276,7 @@ curl "http://$APP_IP/health"
 curl "http://$APP_IP/keyvault"
 ```
 
-Expected: version 1.2.0, environment azure-aks, healthy, and `"secret_retrieved":true`. ACR tags are Git SHAs. The earlier lab also performed manual image tag/push via `az acr login`, `docker tag`, `docker push` and `kubectl apply -f`; the final workflow now automates this process.
+Expected: the deployed application version, environment azure-aks, healthy, and `"secret_retrieved":true`. ACR tags are Git SHAs. The workflow automates image build, tag, push and deployment; the equivalent manual operations use `az acr login`, `docker tag`, `docker push` and `kubectl apply -f`.
 
 ## 5. Operations and troubleshooting
 
@@ -290,21 +289,21 @@ kubectl get events --sort-by='.lastTimestamp'
 kubectl auth can-i list pods -n default
 ```
 
-Original tests: loop over curl requests and compare hostname; delete one application pod and observe ReplicaSet replacement; scale deployment to 4 and back to 2 using `kubectl scale deployment app-modernization --replicas=4` / `--replicas=2`. These mutations require Writer or equivalent permissions (Reader cannot perform them). They demonstrate pod scaling, not HPA or node-level high availability. To repeat, temporarily grant the local user AKS RBAC Writer at the default namespace, wait for propagation, then remove the assignment when finished. For rollout rollback, first check `kubectl rollout history deployment/app-modernization`; a Writer can use `kubectl rollout undo deployment/app-modernization` if the previous image remains in ACR. Keep Git desired state aligned.
+To validate workload behavior: loop over curl requests and compare hostname; delete one application pod and observe ReplicaSet replacement; scale deployment to 4 and back to 2 using `kubectl scale deployment app-modernization --replicas=4` / `--replicas=2`. These mutations require Writer or equivalent permissions (Reader cannot perform them). They demonstrate pod scaling, not HPA or node-level high availability. To perform these operations, temporarily grant the local user AKS RBAC Writer at the default namespace, wait for propagation, then remove the assignment when finished. For rollout rollback, first check `kubectl rollout history deployment/app-modernization`; a Writer can use `kubectl rollout undo deployment/app-modernization` if the previous image remains in ACR. Keep Git desired state aligned.
 
-| Symptom / issue actually encountered | Diagnosis and resolution |
+| Symptom or error | Diagnosis and resolution |
 |---|---|
 | MissingSubscriptionRegistration | Register the provider, then wait for registration. |
-| No D2s_v3 results | Check SKU restrictions and regional vCPU quota; we selected D4as_v4. |
+| No D2s_v3 results | Check SKU restrictions and regional vCPU quota; select a supported system-node size. |
 | Git HTTPS password rejected | Use PAT or GitHub CLI rather than account password. |
-| AADSTS700213 | GitHub OIDC subject did not match Entra; corrected to immutable owner/repo ID form above. |
+| AADSTS700213 | GitHub OIDC subject does not match Entra; configure the exact subject claim. |
 | kubelogin latest failed | azure/use-kubelogin@v1 needs env GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} when resolving latest. This is the automatically supplied job token, not the PAT. |
-| Forbidden after enabling Entra RBAC | Authentication worked; role missing or propagating. Reader allowed pods but not node enumeration. No broad admin escalation. |
+| Forbidden after enabling Entra RBAC | Authentication succeeded; role is missing or propagating. Reader allows workload reads but not node enumeration. No broad admin escalation. |
 | curl: No host part | APP_IP missing in new terminal; re-export variables and obtain IP from Service. |
 
 Common additional checks: ImagePullBackOff → image/tag and kubelet ACR permission; CrashLoopBackOff → container logs (including --previous), describe pod, configuration; FailedScheduling → resource requests and node capacity; Unhealthy → probe settings and endpoint; Key Vault 403 → runtime identity, vault RBAC and propagation; OIDC errors → exact issuer/subject/audience and token injection.
 
-## 6. Identity and security: three separate trust paths
+## 6. Identity, security and production considerations
 
 | Identity | Permissions | Purpose |
 |---|---|---|
@@ -313,34 +312,24 @@ Common additional checks: ImagePullBackOff → image/tag and kubelet ACR permiss
 | Application user-assigned managed identity | Key Vault Secrets User | Read secret through AKS OIDC |
 | Local Azure user | Key Vault Secrets Officer; AKS RBAC Reader | Secret administration and workload monitoring |
 
-Authentication establishes identity; Azure RBAC grants operations. Cluster User role retrieves kubeconfig; AKS data-plane roles determine Kubernetes resource access. The Kubernetes service-account token is exchanged for a short-lived Entra access token. In production, use dedicated namespaces, narrower permissions, private networking, TLS, monitoring/alerts, non-root containers, pinned dependencies/actions, image scanning, tests, controlled release approvals and multi-node/zone resilience. Remove or protect the public /keyvault test route.
+Authentication establishes identity; Azure RBAC grants operations. Cluster User role retrieves kubeconfig; AKS data-plane roles determine Kubernetes resource access. The Kubernetes service-account token is exchanged for a short-lived Entra access token. For production deployments, use dedicated namespaces, narrower permissions, private networking, TLS, monitoring/alerts, non-root containers, pinned dependencies/actions, image scanning, tests, controlled release approvals and multi-node/zone resilience. Remove or restrict the public /keyvault test route. For centralized monitoring, consider Azure Monitor and Log Analytics. For applications requiring persistent relational data, choose a compatible managed Azure database with private connectivity and least-privilege authentication; database provisioning is outside the scope of this guide.
 
-## 7. SQL Server revision (conceptual only)
+## 7. Cleanup and cost control
 
-- SQL Server on Azure VM: IaaS, maximum OS/engine control; customer responsible for configuration and much of HA/DR.
-- Azure SQL Managed Instance: PaaS, high instance compatibility including Agent and cross-database queries; useful for legacy migrations.
-- Azure SQL Database: PaaS database-level service for cloud-native applications, lower infrastructure maintenance.
-- In-place upgrade updates the existing instance; side-by-side migration builds target, assesses compatibility, tests backup/restore, synchronizes, cuts over and preserves rollback options (plan for post-cutover writes).
-- Always On AG: database-level replication/failover; synchronized replicas can minimize data loss. FCI: instance-level failover, usually shared storage. Log shipping: backup/copy/restore log sequence, typically manual failover.
-- Full + latest applicable differential + required log backups and STOPAT support point-in-time recovery when the log chain covers the desired time. RPO = tolerable data loss; RTO = tolerable downtime.
-- AKS → Azure SQL: Workload Identity + Entra database user + granular SQL permissions + private endpoint/private DNS + disable public access. Azure resource RBAC is not equivalent to SQL data permissions.
-
-## 8. Cleanup and cost control
-
-AKS Free tier covers control plane only; nodes, registry, networking, disks and some Key Vault operations incur costs. Do not leave the cluster running. Use Azure Cost Management to inspect subscription-level usage (including AKS-managed resource group). Billing can lag.
+AKS Free tier covers control plane only; nodes, registry, networking, disks and some Key Vault operations incur costs. Do not leave the cluster running. Use Azure Cost Management to inspect subscription-level usage (including AKS-managed resource group). Billing can lag. Disable the GitHub workflow before deleting infrastructure to avoid failed deployments.
 
 ```bash
 # Before deletion: verify code pushed, correct subscription and resource inventory.
 git status
 az resource list -g "$RESOURCE_GROUP" -o table
 az resource list -g "$NODE_RESOURCE_GROUP" -o table
-# Delete only the disposable lab group after confirming ownership.
+# Delete only the dedicated project resource group after confirming ownership.
 az group delete -n "$RESOURCE_GROUP" --yes --no-wait
 # Repeat until both are false.
 az group exists -n "$RESOURCE_GROUP"
 az group exists -n "$NODE_RESOURCE_GROUP"
 
-# Verify the app ID is the newly created lab identity before deleting.
+# Verify the app ID is the project-specific deployment identity before deleting.
 az ad app list --display-name "$SP_NAME" --query "[].{name:displayName,clientId:appId}" -o table
 az ad app delete --id "$CLIENT_ID"
 az ad app list --display-name "$SP_NAME" -o table
@@ -348,13 +337,7 @@ az resource list -o table
 az group list -o table
 ```
 
-Disable GitHub workflow; revoke the temporary PAT; optionally clear cached Git credentials and remove local kubeconfig context. Preserve repository and source code. Key Vault is soft-deleted; do not purge unnecessarily. NetworkWatcherRG remained after the original lab; the regional watcher itself did not require removal (optional diagnostic features may cost). Confirm no active billable lab resources remain.
-
-## 9. Interview-ready summary
-
-“I containerized a Flask application with Docker and Gunicorn, pushed images to ACR, and deployed to AKS using declarative manifests. I implemented automated GitHub Actions deployment with OIDC federation and scoped Azure RBAC, using Git commit SHA image tags. I enabled AKS Workload Identity to retrieve a Key Vault secret without storing credentials. I tested scaling, pod replacement, load distribution, logging and resource monitoring, and cleaned up all lab infrastructure.”
-
-Be explicit that this was a hands-on lab, not two years of production AKS experience. Focus on the transferable architecture, migration and troubleshooting skills demonstrated.
+Revoke any temporary PAT used specifically for this deployment. Preserve the repository and source code. Key Vault is soft-deleted; do not purge unnecessarily. Azure may retain a regional Network Watcher; optional diagnostic features may incur charges. Confirm no active billable project resources remain.
 
 ## Reference links
 
