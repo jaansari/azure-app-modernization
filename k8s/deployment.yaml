@@ -1,0 +1,41 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app-modernization
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: app-modernization
+  template:
+    metadata:
+      labels:
+        app: app-modernization
+    spec:
+      containers:
+        - name: app-modernization
+          image: acrappmodernizationja.azurecr.io/app-modernization:1.0.0
+          ports:
+            - containerPort: 8080
+          env:
+            - name: APP_ENV
+              value: "azure-aks"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 15
