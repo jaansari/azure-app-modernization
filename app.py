@@ -11,7 +11,7 @@ def home():
         "application": "Azure Application Modernization",
         "environment": os.getenv("APP_ENV", "local"),
         "hostname": socket.gethostname(),
-        "version": "1.0.0"
+        "version": "1.1.0"
     })
 
 
