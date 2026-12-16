@@ -59,7 +59,7 @@ jobs:
           kubelogin-version: 'latest'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          
+
       - name: Configure AKS credentials
         run: |
           az aks get-credentials \
@@ -69,12 +69,20 @@ jobs:
 
           kubelogin convert-kubeconfig -l azurecli
 
-      - name: Deploy updated image to AKS
+      - name: Deploy Kubernetes manifests to AKS
         run: |
-          kubectl set image deployment/app-modernization \
-            app-modernization="$ACR_LOGIN_SERVER/$IMAGE_NAME:$IMAGE_TAG" \
+          kubectl apply -f k8s/service-account.yaml \
             --namespace default
 
+          kubectl set image \
+            -f k8s/deployment.yaml \
+            app-modernization="$ACR_LOGIN_SERVER/$IMAGE_NAME:$IMAGE_TAG" \
+            --local -o yaml | kubectl apply -f - \
+            --namespace default
+
+          kubectl apply -f k8s/service.yaml \
+            --namespace default
+          
       - name: Verify deployment rollout
         run: |
           kubectl rollout status deployment/app-modernization \

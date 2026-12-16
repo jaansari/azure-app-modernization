@@ -11,7 +11,9 @@ spec:
     metadata:
       labels:
         app: app-modernization
+        azure.workload.identity/use: "true"
     spec:
+      serviceAccountName: sa-app-modernization
       containers:
         - name: app-modernization
           image: acrappmodernizationja.azurecr.io/app-modernization:1.0.0
@@ -20,6 +22,8 @@ spec:
           env:
             - name: APP_ENV
               value: "azure-aks"
+            - name: KEY_VAULT_NAME
+              value: "kv-app-modernization-ja"
           resources:
             requests:
               cpu: "100m"
